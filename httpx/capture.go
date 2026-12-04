@@ -26,8 +26,8 @@ type captureSnapshot struct {
 
 func (t *loggingTransport) newCapture(h http.Header, contentLength int64) *capture {
 	limit := t.maxCapture
-	if t.sink == nil {
-		// Without a sink only a preview is ever logged, so buffering much beyond the budget is wasted memory.
+	if t.sink == nil && t.recorder == nil {
+		// Without a sink or a recorder only a preview is ever logged, so buffering much beyond the budget is wasted memory.
 		limit = min(limit, 2*t.budget)
 	}
 

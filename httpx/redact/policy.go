@@ -113,6 +113,7 @@ type options struct{ volatile, withoutPII bool }
 func WithVolatile() Option { return func(o *options) { o.volatile = true } }
 
 // WithoutPII ignores the PII rules and the email, phone, PAN and IBAN detectors; secrets stay redacted.
+// Meant for test cassettes holding fake data (see httpvcr): never use it on a transport that sees real traffic.
 func WithoutPII() Option { return func(o *options) { o.withoutPII = true } }
 
 // New compiles p on top of Default(), which cannot be dropped; it panics on a dotted key with an empty segment (a..b, a., .a, $.).
