@@ -94,6 +94,42 @@ func (t *loggingTransport) emit(c *call, resp *http.Response, elapsed time.Durat
 		status = strconv.Itoa(resp.StatusCode)
 	}
 
+	call := Call{
+		APIName:        t.apiName,
+		RequestID:      c.childID,
+		Start:          c.start,
+		Duration:       elapsed,
+		Method:         req.Method,
+		Host:           req.URL.Host,
+		Path:           path,
+		Query:          query,
+		RequestHeaders: reqHeaders,
+	}
+
+	if resp != nil {
+		call.StatusCode = resp.StatusCode
+		call.ResponseHeaders = respHeaders
+	}
+
+	if callErr != nil {
+		call.Err = t.redactor.Text(callErr.Error())
+	}
+
+	if t.recorder != nil {
+		recorded := call
+		recorded.Request = recordedBody(req.Header, reqBody)
+
+		if resp != nil {
+			recorded.Response = recordedBody(resp.Header, respBody)
+		}
+
+		t.recorder.Record(context.WithoutCancel(c.ctx), recorded)
+	}
+
+	if t.noLogEntry {
+		return
+	}
+
 	summary := fmt.Sprintf("%s %s %s%s -> %s (%s)", t.apiName, req.Method, req.URL.Host, path, status, elapsed.Round(time.Millisecond))
 
 	overhead := entrySlack + entryStructure + 2*len(summary) + 2*len(path) + 2*len(hostname) +
@@ -108,7 +144,7 @@ func (t *loggingTransport) emit(c *call, resp *http.Response, elapsed time.Durat
 	reqRoom, respRoom := splitBudget(room, reqBody.need(), respBody.need(), resp != nil, statusCode >= http.StatusBadRequest)
 
 	sinkCtx := context.WithoutCancel(c.ctx)
-	prefix := c.start.UTC().Format("2006-01-02") + "/" + t.apiName + "/" + c.childID + "/"
+	prefix := t.bodyKey(sinkCtx, call)
 
 	reqRendered := t.renderBody(sinkCtx, prefix+"request", reqBody, reqRoom)
 	requestAttr := slog.Group("request",
@@ -145,7 +181,7 @@ func (t *loggingTransport) emit(c *call, resp *http.Response, elapsed time.Durat
 	}
 
 	if callErr != nil {
-		logger.Warn(c.ctx, summary, append(attrs, slog.String("error", t.redactor.Text(callErr.Error())))...)
+		logger.Warn(c.ctx, summary, append(attrs, slog.String("error", call.Err))...)
 
 		return
 	}

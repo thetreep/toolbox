@@ -35,6 +35,12 @@ func WithQueueSize(n int) Option { return func(a *async) { a.queueSize = max(n, 
 // WithUploadTimeout bounds one upload (default 30s).
 func WithUploadTimeout(d time.Duration) Option { return func(a *async) { a.timeout = d } }
 
+// WithOnError is called for every body that will not be stored: queue full, sink closed or failed upload.
+// A reference returned by Put may then point to a missing object; use it to count or flag those losses.
+func WithOnError(fn func(ctx context.Context, key string, err error)) Option {
+	return func(a *async) { a.onError = fn }
+}
+
 type job struct {
 	ctx  context.Context //nolint:containedctx // detached context carrying the caller's logger
 	key  string
@@ -50,6 +56,7 @@ type async struct {
 	workers   int
 	queueSize int
 	timeout   time.Duration
+	onError   func(ctx context.Context, key string, err error)
 
 	mu     sync.RWMutex
 	closed bool
@@ -78,6 +85,15 @@ func New(store Store, ref func(key string) string, opts ...Option) Async {
 
 // Put takes ownership of body, which the caller must not modify afterwards.
 func (a *async) Put(ctx context.Context, key string, body []byte) (string, error) {
+	ref, err := a.enqueue(ctx, key, body)
+	if err != nil {
+		a.failed(ctx, key, err)
+	}
+
+	return ref, err
+}
+
+func (a *async) enqueue(ctx context.Context, key string, body []byte) (string, error) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 
@@ -126,8 +142,15 @@ func (a *async) work() {
 		if err := a.store.Store(ctx, j.key, j.body); err != nil {
 			logger.Warn(ctx, "could not upload HTTP body",
 				slog.String("error", err.Error()), slog.String("bodyKey", j.key))
+			a.failed(j.ctx, j.key, err)
 		}
 
 		cancel()
+	}
+}
+
+func (a *async) failed(ctx context.Context, key string, err error) {
+	if a.onError != nil {
+		a.onError(ctx, key, err)
 	}
 }

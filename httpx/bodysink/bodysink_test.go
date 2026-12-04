@@ -183,3 +183,63 @@ func TestConcurrentPutAndClose(t *testing.T) {
 	require.NoError(t, sink.Close(context.Background()))
 	wg.Wait()
 }
+
+type failures struct {
+	mu   sync.Mutex
+	errs map[string]error
+}
+
+func (f *failures) record(_ context.Context, key string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.errs == nil {
+		f.errs = map[string]error{}
+	}
+
+	f.errs[key] = err
+}
+
+func TestOnErrorReportsFailedUploads(t *testing.T) {
+	var lost failures
+
+	sink := bodysink.New(&fakeStore{failing: true}, ref, bodysink.WithOnError(lost.record))
+
+	got, err := sink.Put(context.Background(), "a/b", []byte("body"))
+	require.NoError(t, err)
+	assert.Equal(t, "mem://a/b", got, "the ref is returned before the upload fails")
+
+	require.NoError(t, sink.Close(context.Background()))
+	assert.EqualError(t, lost.errs["a/b"], "gcs unavailable")
+}
+
+func TestOnErrorReportsRejectedBodies(t *testing.T) {
+	var lost failures
+
+	store := &fakeStore{gate: make(chan struct{})}
+	sink := bodysink.New(store, ref, bodysink.WithWorkers(1), bodysink.WithQueueSize(1), bodysink.WithOnError(lost.record))
+
+	for _, key := range []string{"held", "queued", "rejected"} {
+		_, _ = sink.Put(context.Background(), key, []byte("x"))
+	}
+
+	close(store.gate)
+	require.NoError(t, sink.Close(context.Background()))
+
+	_, err := sink.Put(context.Background(), "late", []byte("x"))
+	require.ErrorIs(t, err, bodysink.ErrClosed)
+
+	assert.ErrorIs(t, lost.errs["late"], bodysink.ErrClosed)
+
+	full := 0
+
+	for key, err := range lost.errs {
+		if key != "late" {
+			assert.ErrorIs(t, err, bodysink.ErrQueueFull, key)
+
+			full++
+		}
+	}
+
+	assert.Positive(t, full, "a full queue is reported")
+}

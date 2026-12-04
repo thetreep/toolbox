@@ -65,9 +65,24 @@ func WithEntryBudget(bytes int) LoggingOption {
 	return func(t *loggingTransport) { t.budget = bytes }
 }
 
-// WithMaxCapture caps the bytes buffered per body (at most twice the budget without a BodySink).
+// WithMaxCapture caps the bytes buffered per body (at most twice the budget without a BodySink or a Recorder).
 func WithMaxCapture(bytes int) LoggingOption {
 	return func(t *loggingTransport) { t.maxCapture = bytes }
+}
+
+// WithRecorder also hands every call to r, with its full redacted bodies up to the capture limit.
+func WithRecorder(r Recorder) LoggingOption {
+	return func(t *loggingTransport) { t.recorder = r }
+}
+
+// WithoutLogEntry stops logging calls (and storing their bodies in the sink), for callers that only want a Recorder.
+func WithoutLogEntry() LoggingOption {
+	return func(t *loggingTransport) { t.noLogEntry = true }
+}
+
+// WithBodyKey sets where the sink stores bodies, e.g. to group them by tenant or customer so they can be deleted together.
+func WithBodyKey(fn BodyKeyFunc) LoggingOption {
+	return func(t *loggingTransport) { t.bodyKey = fn }
 }
 
 // LoggingTransport logs every outgoing call as a redacted structured entry and traces it; the pointer alias leaves no usable zero value.
@@ -82,6 +97,9 @@ type loggingTransport struct {
 	userAgent       string
 	sink            BodySink
 	sinkAlways      bool
+	recorder        Recorder
+	noLogEntry      bool
+	bodyKey         BodyKeyFunc
 	budget          int
 	maxCapture      int
 	now             func() time.Time
@@ -104,6 +122,7 @@ func NewLoggingTransport(
 		tracer:     otel.GetTracerProvider().Tracer(tracerName),
 		budget:     DefaultEntryBudget,
 		maxCapture: DefaultMaxCapture,
+		bodyKey:    defaultBodyKey,
 		now:        time.Now,
 		newID:      newRequestID,
 	}
